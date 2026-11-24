@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    views/segundas-terceras.js - Vista "Segundas y Terceras" (SPA)
    Migrado desde SEGUNDAS Y TERCERAS.html. Logica y marcado originales: el <script> se
    ejecuta dentro de mount() (tras inyectar el template) para que el
@@ -1107,6 +1107,81 @@
     const detailModalBody = document.getElementById('detailModalBody');
     const detailModalClose = document.getElementById('detailModalClose');
 
+    // Botón Excel a la izquierda de "Cerrar" en el modal de detalle. Se inyecta por
+    // DOM (igual que los demás ajustes de mount) para no tocar el TEMPLATE.
+    // _detailExport guarda la tabla mostrada (encabezados + filas) para exportarla.
+    let _detailExport = null;
+    const detailExcelBtn = document.createElement('button');
+    detailExcelBtn.id = 'detailModalExcel';
+    detailExcelBtn.className = 'excel-btn';
+    detailExcelBtn.type = 'button';
+    detailExcelBtn.textContent = 'Excel';
+    detailExcelBtn.title = 'Descargar tabla en Excel (.xlsx)';
+    detailExcelBtn.style.display = 'none';
+    (function () {
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;align-items:center;gap:8px;';
+        detailModalClose.parentNode.insertBefore(actions, detailModalClose);
+        actions.appendChild(detailExcelBtn);
+        actions.appendChild(detailModalClose);
+    })();
+
+    // Nombre: "24-nov TERCERA - LULU - HUECO POR PRUEBA.xlsx" (fecha de descarga).
+    function buildDetailFileName(tipo, cliente, defecto) {
+        const MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+        const now = new Date();
+        const stamp = String(now.getDate()).padStart(2, '0') + '-' + MESES[now.getMonth()];
+        // Quitar caracteres no válidos en nombres de archivo de Windows (p.ej. "PIGMENTO / LAVADO").
+        const clean = s => String(s || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
+        return `${stamp} ${clean(tipo)} - ${clean(cliente)} - ${clean(defecto)}.xlsx`;
+    }
+
+    function exportDetailToExcel() {
+        if (!_detailExport) return;
+        if (!window.XLSX) {
+            alert('La librería de exportación no está disponible. Intente nuevamente en unos segundos.');
+            return;
+        }
+        const { headers, rows, tipo, cliente, defecto } = _detailExport;
+        const nCols = headers.length;
+        const ws = XLSX.utils.aoa_to_sheet([headers].concat(rows));
+
+        // Estilos equivalentes al modal: Calibri, bordes #e2e8f0, encabezado verde
+        // (--sc8-header-strong #c7d9ad) en negrita, filas pares #f8fafc.
+        // Alineación como en el CSS del modal: columnas 1-3 a la izquierda, desde la 4 centradas.
+        const border = { style: 'thin', color: { rgb: 'E2E8F0' } };
+        const borders = { top: border, bottom: border, left: border, right: border };
+        const alignFor = c => (c >= 3 || c === nCols - 1) ? 'center' : 'left';
+        for (let r = 0; r <= rows.length; r++) {
+            for (let c = 0; c < nCols; c++) {
+                const addr = XLSX.utils.encode_cell({ r: r, c: c });
+                if (!ws[addr]) ws[addr] = { t: 's', v: '' };
+                const isHeader = r === 0;
+                const style = {
+                    font: { name: 'Calibri', sz: 9, bold: isHeader, color: { rgb: '000000' } },
+                    alignment: { horizontal: alignFor(c), vertical: 'center', wrapText: isHeader },
+                    border: borders
+                };
+                if (isHeader) style.fill = { patternType: 'solid', fgColor: { rgb: 'C7D9AD' } };
+                else if (r % 2 === 0) style.fill = { patternType: 'solid', fgColor: { rgb: 'F8FAFC' } };
+                ws[addr].s = style;
+                // Columna de cantidad con separador de miles (como formatNumber en el modal)
+                if (!isHeader && c === nCols - 1 && ws[addr].t === 'n') ws[addr].z = '#,##0';
+            }
+        }
+        // Ancho de cada columna según su contenido más largo
+        ws['!cols'] = headers.map((h, i) => {
+            let len = String(h).length;
+            rows.forEach(row => { len = Math.max(len, String(row[i] == null ? '' : row[i]).length); });
+            return { wch: Math.min(40, Math.max(8, len + 2)) };
+        });
+
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Detalle');
+        XLSX.writeFile(wb, buildDetailFileName(tipo, cliente, defecto), { bookType: 'xlsx', cellStyles: true });
+    }
+    detailExcelBtn.addEventListener('click', exportDetailToExcel);
+
     function detectKey(rows, candidates) {
         if (!rows || !rows.length) return null;
         const keys = Object.keys(rows[0]);
@@ -1138,6 +1213,8 @@
     function openDetailModal(tipo, cliente, defCol, defectoNombre) {
     // Título en 2 líneas: 1) TIPO - CLIENTE  2) Defecto
     detailModalTitle.innerHTML = `<div style="font-weight:700">${tipo} - ${cliente}</div><div style="font-size:13px;color:#444;margin-top:4px">${defectoNombre}</div>`;
+        _detailExport = null;
+        detailExcelBtn.style.display = 'none';
         // detectar claves útiles
         const temporadaKey = detectKey(_originalDefectos, ['TEMPORADA', 'TEMP', 'SEASON']);
         const estiloKey = detectKey(_originalDefectos, ['ESTILO', 'STYLE']);
@@ -1203,24 +1280,42 @@
         tbl.appendChild(thead);
 
         const tb = document.createElement('tbody');
+        const exportRows = [];
         rows.forEach(r => {
             const tr = document.createElement('tr');
+            const exportRow = [];
             const td1 = document.createElement('td'); td1.textContent = temporadaKey ? (r[temporadaKey] || '') : (r['TEMPORADA'] || r['Temporada'] || ''); tr.appendChild(td1);
+            exportRow.push(td1.textContent);
             const td2 = document.createElement('td'); td2.textContent = estiloKey ? (r[estiloKey] || '') : (r['ESTILO'] || r['Estilo'] || ''); tr.appendChild(td2);
+            exportRow.push(td2.textContent);
             // columna COLOR si existe
             if (colorKey) {
                 const tdColor = document.createElement('td'); tdColor.textContent = r[colorKey] || r['COLOR'] || ''; tr.appendChild(tdColor);
+                exportRow.push(tdColor.textContent);
             }
             const td3 = document.createElement('td');
             const rawOp = opKey ? (r[opKey] || '') : (r['OP'] || '');
             td3.textContent = normalizeOp(rawOp);
             tr.appendChild(td3);
-            const td4 = document.createElement('td'); td4.textContent = formatNumber(toNumber(r[defCol])) || ''; tr.appendChild(td4);
+            // OP normalizada (solo dígitos) -> número en Excel, igual a lo mostrado
+            exportRow.push(td3.textContent ? Number(td3.textContent) : '');
+            const qty = toNumber(r[defCol]);
+            const td4 = document.createElement('td'); td4.textContent = formatNumber(qty) || ''; tr.appendChild(td4);
+            exportRow.push(qty || '');
             tb.appendChild(tr);
+            exportRows.push(exportRow);
         });
         tbl.appendChild(tb);
         detailModalBody.innerHTML = '';
         detailModalBody.appendChild(tbl);
+        _detailExport = {
+            headers: Array.from(trh.children).map(th => th.textContent),
+            rows: exportRows,
+            tipo: tipo,
+            cliente: cliente,
+            defecto: defectoNombre
+        };
+        detailExcelBtn.style.display = '';
         detailModalOverlay.classList.add('open');
         detailModalOverlay.setAttribute('aria-hidden', 'false');
     }
@@ -1229,6 +1324,8 @@
         detailModalOverlay.classList.remove('open');
         detailModalOverlay.setAttribute('aria-hidden', 'true');
         detailModalBody.innerHTML = '';
+        _detailExport = null;
+        detailExcelBtn.style.display = 'none';
     }
 
     detailModalClose.addEventListener('click', closeDetailModal);

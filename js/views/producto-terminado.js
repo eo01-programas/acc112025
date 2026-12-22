@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    views/producto-terminado.js - Vista "Auditorias de Producto Terminado" (SPA)
    Migrado desde RESULTADO DE AUDITORIAS DE PRODUCTO TERMINADO.html. Logica y marcado originales: el <script> se
    ejecuta dentro de mount() (tras inyectar el template) para que el
@@ -224,15 +224,19 @@
                     return val ? val.toString().trim() : '';
                 };
 
-                // Función para formatear fecha
-                const formatDate = (dateStr) => {
-                    if (!dateStr) return '';
+                // Convierte el valor crudo de 'Audit Date' en un Date con su AÑO real
+                // (null si no se puede interpretar).
+                const parseRawDate = (dateStr) => {
+                    if (!dateStr) return null;
 
                     try {
                         let date;
 
+                        if (dateStr instanceof Date) {
+                            date = new Date(dateStr.getFullYear(), dateStr.getMonth(), dateStr.getDate());
+                        }
                         // Si es un número de serie de Excel, convertirlo
-                        if (typeof dateStr === 'number') {
+                        else if (typeof dateStr === 'number') {
                             date = new Date((dateStr - 25569) * 86400 * 1000);
                         } else if (typeof dateStr === 'string') {
                             // FORMATO AMERICANO: MM/DD/YYYY (MES/DÍA/AÑO)
@@ -259,33 +263,36 @@
                                 date = new Date(dateStr);
                             }
                         } else {
-                            return dateStr.toString();
+                            return null;
                         }
 
                         // Verificar si la fecha es válida
-                        if (isNaN(date.getTime())) {
-                            return dateStr.toString();
+                        if (!date || isNaN(date.getTime())) {
+                            return null;
                         }
-
-                        // Formatear como dd/mmm
-                        const day = String(date.getDate()).padStart(2, '0');
-                        const monthAbbr = getMonthAbbr(date.getMonth() + 1);
-                        return `${day}/${monthAbbr}`;
+                        // Medianoche local, para comparar contra los filtros por día
+                        return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 
                     } catch (e) {
-                        console.error('Error formateando fecha:', dateStr, e);
-                        return dateStr.toString();
+                        console.error('Error interpretando fecha:', dateStr, e);
+                        return null;
                     }
                 };
+
+                const rawAuditDate = row['Audit Date'];
+                const auditDateObj = parseRawDate(rawAuditDate);
 
                 return {
                     'Factory Code': getStr('Factory Code'),
                     'Customer': getStr('Customer'),
-                    'Audit Date': formatDate(row['Audit Date']),
+                    // Se muestra como dd/mmm; si no se pudo interpretar, el valor original
+                    'Audit Date': auditDateObj ? formatAuditLabel(auditDateObj) : (rawAuditDate ? rawAuditDate.toString() : ''),
                     'OP': normalizeOP(getStr('OP')),
                     'Color/ID': getStr('Color/ID') || getStr('Color') || getStr('ID'),
                     'Lot Size': getStr('Lot Size'),
                     'Result': getStr('Result'),
+                    // Fecha completa (con año) usada por filtros y gráficos
+                    '__auditDate': auditDateObj,
                     '__origIndex': _idx
                 };
             }).filter(row => 
@@ -294,6 +301,18 @@
                 row['OP'] || 
                 row['Result']
             );
+        }
+
+        // Etiqueta dd/mmm para una fecha
+        function formatAuditLabel(date) {
+            const day = String(date.getDate()).padStart(2, '0');
+            return `${day}/${getMonthAbbr(date.getMonth() + 1)}`;
+        }
+
+        // 'yyyy-mm-dd' (valor de <input type="date">) -> Date a medianoche local
+        function parseInputDate(value) {
+            const m = (value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            return m ? new Date(parseInt(m[1]), parseInt(m[2]) - 1, parseInt(m[3])) : null;
         }
 
         function getMonthAbbr(month) {
@@ -464,25 +483,18 @@
 
             // Luego aplicar filtros de fecha
             if (fromDate || toDate) {
-                filteredData = filteredData.filter(row => {
-                    const auditDateStr = row['Audit Date'];
-                    
-                    if (!auditDateStr || auditDateStr === '') {
-                        return false;
-                    }
+                // Límites del rango en hora local (el "hasta" incluye todo el día)
+                const fromDateObj = parseInputDate(fromDate);
+                const toDateObj = parseInputDate(toDate);
+                if (toDateObj) {
+                    toDateObj.setHours(23, 59, 59, 999);
+                }
 
-                    // Convertir fecha dd/mmm a Date object
-                    const auditDate = parseAuditDate(auditDateStr);
+                filteredData = filteredData.filter(row => {
+                    // Fecha completa con su año real (ya no se asume el año actual)
+                    const auditDate = row['__auditDate'];
                     if (!auditDate) {
                         return false;
-                    }
-
-                    // Convertir filtros a Date objects
-                    const fromDateObj = fromDate ? new Date(fromDate) : null;
-                    const toDateObj = toDate ? new Date(toDate) : null;
-                    
-                    if (toDateObj) {
-                        toDateObj.setUTCHours(23, 59, 59, 999);
                     }
 
                     let passesFilter = true;
@@ -570,35 +582,6 @@
                 return false;
             }
             return true;
-        }
-
-        function parseAuditDate(dateStr) {
-            try {
-                const parts = dateStr.trim().split('/');
-                if (parts.length !== 2) {
-                    return null;
-                }
-                
-                const [day, monthAbbr] = parts;
-                const monthNames = ['ene', 'feb', 'mar', 'abr', 'may', 'jun',
-                                  'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-                
-                const monthIndex = monthNames.indexOf(monthAbbr.toLowerCase());
-                if (monthIndex === -1) {
-                    return null;
-                }
-                
-                const year = new Date().getFullYear();
-                const date = new Date(year, monthIndex, parseInt(day));
-                
-                if (isNaN(date.getTime())) {
-                    return null;
-                }
-                
-                return date;
-            } catch (e) {
-                return null;
-            }
         }
 
         function renderFilteredTable(data) {
@@ -797,6 +780,8 @@
                     // Crear una copia superficial para no mutar el origen
                     const copy = Object.assign({}, r);
                     copy['OP'] = normalizeOP(copy['OP'] || '');
+                    // Quitar campos internos (__auditDate, __origIndex) del Excel
+                    Object.keys(copy).forEach(k => { if (k.indexOf('__') === 0) delete copy[k]; });
                     return copy;
                 });
 
@@ -1093,12 +1078,8 @@
                                         return label;
                                     },
                                     color: function(context) {
-                                        // Obtener la fecha del label
-                                        const label = context.chart.data.labels[context.index];
-                                        if (!label) return '#666';
-                                        
-                                        // Convertir dd/mmm a Date para verificar el día de la semana
-                                        const auditDate = parseAuditDate(label);
+                                        // Fecha completa (con año) de esta etiqueta
+                                        const auditDate = chartData.dateObjs[context.index];
                                         if (!auditDate) return '#666';
                                         
                                         const dayOfWeek = auditDate.getDay();
@@ -1176,20 +1157,20 @@
 
             // Procesar datos por fecha dentro del rango de 14 días
             data.forEach(row => {
-                const date = row['Audit Date'];
                 const result = (row['Result'] || '').toLowerCase();
                 const lotSize = parseInt(row['Lot Size']) || 0;
 
-                if (!date) return;
-
-                // Convertir fecha dd/mmm a Date object para comparar
-                const auditDate = parseAuditDate(date);
+                // Fecha completa con su año real
+                const auditDate = row['__auditDate'];
                 if (!auditDate) return;
+                // Clave yyyy-mm-dd: no mezcla el mismo día de años distintos
+                const date = formatDateForInput(auditDate);
 
                 // Filtrar solo los últimos 14 días (incluyendo hoy)
                 if (auditDate >= fourteenDaysAgo && auditDate <= today) {
                     if (!dateStats[date]) {
                         dateStats[date] = {
+                            dateObj: auditDate,
                             approved: 0,
                             rejected: 0,
                             approvedLotSize: 0,
@@ -1207,13 +1188,13 @@
                 }
             });
 
-            // Ordenar fechas
-            const sortedDates = Object.keys(dateStats).sort((a, b) => {
-                return parseAuditDate(a) - parseAuditDate(b);
-            });
+            // Ordenar fechas (las claves yyyy-mm-dd ordenan cronológicamente)
+            const sortedDates = Object.keys(dateStats).sort();
 
             return {
-                dates: sortedDates,
+                // Etiquetas dd/mmm para el eje; dateObjs para saber el día de la semana
+                dates: sortedDates.map(date => formatAuditLabel(dateStats[date].dateObj)),
+                dateObjs: sortedDates.map(date => dateStats[date].dateObj),
                 approved: sortedDates.map(date => dateStats[date].approved),
                 rejected: sortedDates.map(date => dateStats[date].rejected),
                 approvedLotSizes: sortedDates.map(date => dateStats[date].approvedLotSize),
